@@ -43,14 +43,31 @@
 <svg id="curve" viewBox="0 0 680 235" role="img" aria-label="Line chart of automated coverage and accuracy versus confidence threshold"></svg>
 <p id="policy-note" class="description chart-note"></p>
 </section>
+<section class="panel cost-lab" aria-labelledby="cost-title">
+<div class="panel-head"><div><p class="eyebrow">POLICY SANDBOX</p><h2 id="cost-title">Set a review budget</h2></div><span class="badge">VALIDATION ONLY</span></div>
+<p class="description">How much reviewing can the team handle, and how costly is a missed urgent ticket? This sandbox chooses a cutoff using validation cases, not the test queue.</p>
+<div class="cost-grid">
+  <label for="review-budget">Maximum manual share <output id="budget-value" for="review-budget">35%</output><input id="review-budget" type="range" min="0" max="90" value="35"></label>
+  <label for="miss-cost">One missed urgent ticket <output id="miss-cost-value" for="miss-cost">12 pts</output><input id="miss-cost" type="range" min="2" max="45" value="12"></label>
+  <label for="review-cost">One manual review <output id="review-cost-value" for="review-cost">1 pt</output><input id="review-cost" type="range" min="0" max="10" value="1"></label>
+</div>
+<div class="cost-summary"><div><strong id="cost-cutoff">–</strong><br><small class="description">Lowest-cost cutoff within budget</small></div><p class="description" id="cost-result" aria-live="polite"></p><button type="button" id="cost-apply">Apply to test dashboard</button></div>
+<p class="description cost-note">Each false urgent auto-route costs 2 points. Manual reviews are charged for effort only; this simplified model does not add real reviewer error or wait time.</p>
+</section>
 <section class="panel tickets" aria-labelledby="queue-title">
 <div class="panel-head"><div><p class="eyebrow">DECISION RECEIPTS</p><h2 id="queue-title">Inspect the queue</h2></div>
-<label class="filter">Show <select id="filter"><option value="all">All tickets</option><option value="review">Human review</option><option value="auto">Auto routed</option><option value="error">Auto-routing errors</option></select></label></div>
+<label class="filter">Show <select id="filter"><option value="all">All tickets</option><option value="review">Human review</option><option value="reviewed">Recorded reviews</option><option value="auto">Auto routed</option><option value="error">Auto-routing errors</option></select></label></div>
 <div class="queue-layout"><div>
 <div class="ticket-list" id="ticket-list" aria-label="Select a ticket"></div>
 <div class="page-controls"><button type="button" id="prev" aria-label="Previous tickets">←</button><span id="page-summary"></span><button type="button" id="next" aria-label="Next tickets">→</button></div>
 </div><article id="receipt" class="receipt" aria-live="polite"></article></div>
+<p id="review-status" class="description status-line" role="status"></p>
 </section>
+<details class="panel audit">
+<summary>Review audit <span id="audit-count" class="badge">0 recorded</span></summary>
+<p class="description">Saved to this demo’s local database. The original suggestion and confidence stay in each receipt; human decisions never change the benchmark metrics.</p>
+<ol id="audit-list" class="audit-list"></ol>
+</details>
 <details class="panel methodology"><summary>How this demo was evaluated</summary><p id="methods"></p><p>All tickets are generated, and labels come from a noisy mock policy rather than actual support decisions. Confidence is model output, not a promise of correctness. The lab simulates referral; it does not measure reviewer quality, review time, or real-world impact.</p></details>
 </div>
 </main>

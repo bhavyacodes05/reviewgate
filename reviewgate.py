@@ -5,6 +5,9 @@ import argparse
 import json
 import math
 import random
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -132,7 +135,8 @@ def metrics(rows, threshold):
     return {"threshold": threshold, "eligible": len(rows), "automated": len(accepted),
             "review": len(rows) - len(accepted), "accuracy": correct / len(accepted) if accepted else None,
             "coverage": len(accepted) / len(rows), "auto_errors": len(accepted) - correct,
-            "urgent_misses": sum(r["label"] == 1 and r["prediction"] == 0 for r in accepted)}
+            "urgent_misses": sum(r["label"] == 1 and r["prediction"] == 0 for r in accepted),
+            "false_urgent": sum(r["label"] == 0 and r["prediction"] == 1 for r in accepted)}
 
 
 def choose_threshold(validation, target=0.92, min_cases=20):
@@ -151,15 +155,74 @@ def report():
     return {"dataset": {split: len(tickets) for split, tickets in data.items()},
             "temperature": temperature, "nll_before": pre_loss, "nll_after": post_loss,
             "validation_target": 0.92, "validation_min": 20,
-            "recommendation": selection, "auto_all": metrics(test, 0.5), "tickets": test}
+            "recommendation": selection, "auto_all": metrics(test, 0.5), "tickets": test,
+            "validation_sweep": [metrics(validation, n / 100) for n in range(50, 100)]}
 
 
-def handler(payload):
+class ReviewError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class ReviewAudit:
+    """Append-only review history for the local, single-operator demo."""
+    def __init__(self, path, tickets):
+        self.path = Path(path)
+        self.tickets = {ticket["id"]: ticket for ticket in tickets}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                db.execute("""CREATE TABLE IF NOT EXISTS decisions (
+                    ticket TEXT PRIMARY KEY, prediction INTEGER NOT NULL,
+                    decision INTEGER NOT NULL, threshold INTEGER NOT NULL,
+                    confidence REAL NOT NULL, note TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL)""")
+
+    def list(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM decisions ORDER BY recorded_at DESC, ticket DESC")]
+
+    def record(self, item):
+        if not isinstance(item, dict):
+            raise ReviewError(400, "Expected a review object.")
+        ticket_id, decision, threshold = (item.get(k) for k in ("ticket", "decision", "threshold"))
+        note = item.get("note", "")
+        if (not isinstance(ticket_id, str) or type(decision) is not int or decision not in (0, 1)
+                or type(threshold) is not int or not 50 <= threshold <= 99
+                or not isinstance(note, str) or len(note) > 160):
+            raise ReviewError(400, "Choose a valid route, threshold and short note.")
+        ticket = self.tickets.get(ticket_id)
+        if ticket is None:
+            raise ReviewError(404, "Ticket not found in the synthetic queue.")
+        if ticket["confidence"] >= threshold / 100:
+            raise ReviewError(409, "This ticket isn’t in the manual queue at that threshold.")
+        if decision != ticket["prediction"] and not note.strip():
+            raise ReviewError(400, "Add a short reason when overriding the model.")
+        values = dict(ticket=ticket_id, prediction=ticket["prediction"], decision=decision,
+                      threshold=threshold, confidence=ticket["confidence"], note=note.strip(),
+                      recorded_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        with closing(sqlite3.connect(self.path)) as db:
+            try:
+                with db:
+                    db.execute("INSERT INTO decisions VALUES "
+                               "(:ticket,:prediction,:decision,:threshold,:confidence,:note,:recorded_at)", values)
+            except sqlite3.IntegrityError as exc:
+                raise ReviewError(409, "This ticket already has a recorded review.") from exc
+        return values
+
+
+def handler(payload, audit):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlsplit(self.path).path
             if path == "/api/report":
                 self.respond(payload, "application/json; charset=utf-8")
+                return
+            if path == "/api/reviews":
+                self.respond_json({"reviews": audit.list()})
                 return
             filename = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css"}.get(path)
             if filename is None:
@@ -169,8 +232,32 @@ def handler(payload):
             mime = {"html": "text/html", "js": "application/javascript", "css": "text/css"}[suffix]
             self.respond((STATIC / filename).read_bytes(), mime + "; charset=utf-8")
 
-        def respond(self, body, content_type):
-            self.send_response(200)
+        def do_POST(self):
+            if urlsplit(self.path).path != "/api/reviews":
+                self.send_error(404)
+                return
+            if self.headers.get_content_type() != "application/json":
+                self.respond_json({"error": "Use an application/json request."}, 415)
+                return
+            try:
+                count = int(self.headers.get("Content-Length", "0"))
+                if not 0 < count <= 2048:
+                    raise ValueError()
+                item = json.loads(self.rfile.read(count))
+            except (ValueError, UnicodeDecodeError):
+                self.respond_json({"error": "Invalid or oversized review request."}, 400)
+                return
+            try:
+                self.respond_json(audit.record(item), 201)
+            except ReviewError as exc:
+                self.respond_json({"error": str(exc)}, exc.status)
+
+        def respond_json(self, document, code=200):
+            body = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
+            self.respond(body, "application/json; charset=utf-8", code)
+
+        def respond(self, body, content_type, code=200):
+            self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -184,9 +271,12 @@ def handler(payload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--review-db", type=Path, default=Path(".reviewgate") / "audit.sqlite3")
     args = parser.parse_args()
-    payload = json.dumps(report(), separators=(",", ":"), allow_nan=False).encode()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler(payload)) as server:
+    result = report()
+    payload = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+    audit = ReviewAudit(args.review_db, result["tickets"])
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler(payload, audit)) as server:
         print(f"ReviewGate on http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

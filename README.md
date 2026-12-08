@@ -1,48 +1,30 @@
 # ReviewGate
 
-A local help-desk simulator for one engineering question: **when is the classifier confident enough to act, and when should it ask a person?** The support queue, labels and results are synthetic. Nothing is sent anywhere.
+A browser workbench for one help-desk decision: **when should a classifier route a ticket automatically, and when should a person decide?** The queue and reference labels are synthetic. The project is a local demo, not a production support integration.
 
-## Run on Windows
+## What the demo shows
 
-With Python 3.10 or newer, run these in PowerShell from this folder:
+| View | Interview talking point |
+| --- | --- |
+| **Policy dashboard** | Move a confidence cutoff and see coverage, automated accuracy, queue size and missed urgent cases change together. |
+| **Review budget sandbox** | Change the cost of a missed urgent ticket, the cost of review, and the team's maximum manual share. The policy is selected on validation aggregates and applied separately to the held-out dashboard. |
+| **Human review workbench** | Inspect evidence and the model's leading factors. Accept its suggestion or override it with a reason. The simulated reference label is not shown in the review UI until you choose. |
+| **Audit trail** | Each write preserves the model prediction, confidence, cutoff, reviewer choice, reason and timestamp. SQLite persists decisions after refresh or restart and rejects a duplicate decision for the same ticket. |
 
-```powershell
-py -3 reviewgate.py
-```
+On the held-out mock queue, **auto-route all** makes 17 urgent misses with 100% coverage and 87.3% automated accuracy. The validation-selected **78% cutoff** makes four urgent misses among its automatic decisions, reaches 96.6% automated accuracy, and sends 73 of 220 tickets to review. Deferred cases are not assumed to be resolved.
 
-Open <http://127.0.0.1:8765>. No pip install, API key or cloud account. If the port is in use, run `py -3 reviewgate.py --port 8766` and open that port instead. On macOS/Linux, use `python3` in place of `py -3`.
+A concise walkthrough is to compare those two presets, set the manual budget to zero, then return to the validation policy and override one uncertain ticket. The reduced budget exposes operational constraints; the audit demonstrates exactly where human ownership begins.
 
-## 45-second interview demo
+## Model and engineering choices
 
-1. Start at **Validation policy**. On the mock test queue the selected 78% cutoff auto-routes 147/220 tickets. 142 of those are correct (96.6%); 73 go to review. Four urgent tickets are still misrouted automatically.
-2. Click **Auto-route all**. Coverage rises to 100%, automated accuracy drops to 87.3%, and 17 urgent tickets are misrouted. The difference is a routing trade-off, not an improvement in the underlying classifier.
-3. Move the slider, filter to **Human review**, then open a ticket to see its model suggestion, confidence, synthetic reference label and leading factors. Switch to **Auto-routing errors** to discuss a miss.
+- Logistic regression uses ticket metadata such as number of reports, age, and whether a workaround exists. Subject text provides context for the operator but is not a model feature.
+- Frozen deterministic splits have 800 training, 280 validation and 220 test tickets. Validation chooses temperature by log loss and a default operating point by coverage subject to accuracy and minimum sample size constraints. The budget sandbox also uses validation aggregates only.
+- The loss sandbox adds points for manual review, missed urgent tickets, and false urgent auto-routes. It does not model reviewer mistakes or queue latency. Policy comparisons on the test dashboard are exploratory, not a new validation round.
+- Benchmark metrics never change after a human action, so reviewer corrections cannot retroactively improve the model score. The reference is hidden only in the UI; synthetic labels are available in the local benchmark API.
+- The audit is a single-operator local SQLite log. A real rollout would need auth, versioned policies, assignment and escalation behavior, actual reviewer metrics, and performance monitoring on real data.
 
-## How it works
+## Dashboard
 
-- The Python standard library trains a logistic regression with L2 regularization from ticket metadata. Subtle errors come from noisy labels and missing context. Subject text is shown for the demo, not scored by the model.
-- The deterministic train/validation/test splits hold 800, 280 and 220 independent mock tickets. Validation selects a temperature by log loss, then chooses a threshold for maximum coverage with at least 92% validation automated accuracy and 20 accepted tickets. Neither step uses the test set.
-- The browser renders held-out predictions and compares thresholds interactively. Accuracy excludes deferred tickets; deferred cases are *not* assumed correct. The term confidence means the estimated probability of the predicted class, not a guarantee.
-- This is a local prototype, not a production help desk. A real rollout needs per-class cost targets, independent audits, review capacity and latency measurements, drift checks, and real labels.
+![ReviewGate policy dashboard and support queue](docs/reviewgate-demo.png)
 
-## Verify
-
-```powershell
-py -3 -m unittest discover -s tests -v
-```
-
-The tests cover split isolation, calibration, cutoff selection, metric accounting, and the real local HTTP entry point.
-
-Optional browser smoke test (only this check needs Playwright):
-
-```powershell
-py -3 -m pip install playwright
-py -3 -m playwright install chromium
-py -3 scripts/smoke_browser.py
-```
-
-<details><summary>Screenshot of the local dashboard</summary>
-
-![ReviewGate dashboard showing the automatic routing and human-review trade-off](docs/reviewgate-demo.png)
-
-</details>
+See [local setup and verification](docs/RUN.md) for operational instructions.

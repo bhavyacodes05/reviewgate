@@ -7,7 +7,8 @@ const label = value => value === 1 ? "Urgent" : "Standard";
 const thresholdInput = $("threshold");
 const filter = $("filter");
 const pageSize = 6;
-let report, selection, page = 0;
+let report, selection, thresholdSetter, costChoice, reviewPending = false, page = 0;
+let reviews = new Map();
 function scores(rows, threshold) {
   const auto = rows.filter(r => r.confidence >= threshold);
   const wrong = auto.filter(r => r.label !== r.prediction);
@@ -56,6 +57,92 @@ function refreshCurve(threshold, current) {
   }
   svg.append(node("line",{x1:x(threshold),x2:x(threshold),y1:20,y2:193,stroke:"#e2d6ac","stroke-dasharray":"4 5",opacity:.78}));
 }
+function validationBudget() {
+  const budget = Number($("review-budget").value);
+  const miss = Number($("miss-cost").value);
+  const manual = Number($("review-cost").value);
+  const cost = row => miss * row.urgent_misses + 2 * row.false_urgent + manual * row.review;
+  const sweep = report.validation_sweep;
+  costChoice = sweep.filter(row => 100 * row.review <= budget * row.eligible)
+    .reduce((best, row) => best === null || cost(row) < cost(best) ? row : best, null);
+  write("budget-value", budget + "%");
+  write("miss-cost-value", miss + " pts");
+  write("review-cost-value", manual + (manual === 1 ? " pt" : " pts"));
+  write("cost-cutoff", Math.round(costChoice.threshold * 100) + "%");
+  write("cost-result", cost(costChoice) + " cost points vs " + cost(sweep[0]) +
+    " with auto-route all. " + costChoice.review + " of " + costChoice.eligible +
+    " validation tickets would be reviewed; " + costChoice.urgent_misses + " urgent misses remain among automatic decisions.");
+}
+function renderAudit() {
+  const list = $("audit-list");
+  list.replaceChildren();
+  write("audit-count", reviews.size + " recorded");
+  if (!reviews.size) {
+    list.append(element("li", "No decisions yet. Pick Human review in the queue and make one routing call."));
+    return;
+  }
+  const rows = Array.from(reviews.values()).sort((a,b) => b.recorded_at.localeCompare(a.recorded_at));
+  for (const row of rows) {
+    const entry = element("li");
+    entry.append(element("strong", row.ticket + " · " + (row.prediction === row.decision ? "Accepted" : "Overrode") + " → " + label(row.decision)),
+      element("small", "Model: " + label(row.prediction) + " at " + pct(row.confidence) + " · " + row.threshold + "% cutoff · " + new Date(row.recorded_at).toLocaleString()));
+    if (row.note) entry.append(element("span", row.note));
+    list.append(entry);
+  }
+}
+async function saveReview(ticket, threshold, decision, note, action) {
+  if (reviewPending) return;
+  reviewPending = true;
+  action.disabled = true;
+  write("review-status", "Recording review…");
+  try {
+    const response = await fetch("/api/reviews", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ticket: ticket.id, threshold: Math.round(threshold * 100), decision, note})});
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || "Couldn’t record this decision.");
+    reviews.set(data.ticket, data);
+    write("review-status", data.ticket + " recorded as " + label(data.decision) + ".");
+    renderAudit();
+    renderTickets(Number(thresholdInput.value) / 100);
+  } catch (error) {
+    write("review-status", error.message);
+    action.disabled = false;
+  } finally {
+    reviewPending = false;
+  }
+}
+function reviewForm(ticket, threshold) {
+  const form = element("form", undefined, "review-form");
+  const route = element("label", "Final route");
+  const select = element("select");
+  select.setAttribute("aria-label", "Final route");
+  for (const value of [ticket.prediction, 1-ticket.prediction]) {
+    const option = element("option", label(value) + (value === ticket.prediction ? " · accept model" : " · override model"));
+    option.value = String(value);
+    select.append(option);
+  }
+  route.append(select);
+  const rationale = element("label", "Reason (required for override)");
+  const note = element("input");
+  note.maxLength = 160;
+  note.placeholder = "e.g. failures confirmed across stores";
+  rationale.append(note);
+  select.addEventListener("change", () => { note.setCustomValidity(""); note.required = Number(select.value) !== ticket.prediction; });
+  note.addEventListener("input", () => note.setCustomValidity(""));
+  const button = element("button", "Record review");
+  button.type = "submit";
+  form.append(route, rationale, button);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (Number(select.value) !== ticket.prediction && !note.value.trim()) {
+      note.setCustomValidity("Enter a short reason when overriding the model.");
+      note.reportValidity();
+      return;
+    }
+    saveReview(ticket,threshold,Number(select.value),note.value,button);
+  });
+  return form;
+}
 function renderReceipt(ticket, threshold) {
   const card = $("receipt");
   card.replaceChildren();
@@ -63,21 +150,27 @@ function renderReceipt(ticket, threshold) {
     card.append(element("p","No tickets match this filter at the current threshold."));
     return;
   }
-  const auto = ticket.confidence >= threshold;
+  const auto = ticket.confidence >= threshold, reviewed = reviews.get(ticket.id);
   card.append(element("p",ticket.id + " · " + ticket.area,"eyebrow"), element("h3",ticket.subject));
   card.append(element("p", ticket.reports + " report(s) · open " + ticket.age + " min · " + (ticket.blocked ? "no workaround" : "workaround available") + " · " + (ticket.multistore ? "multiple stores" : "one store")));
   const decision = element("p");
   decision.append(element("strong", auto ? "Auto-route → " + label(ticket.prediction) : "Send to human review"), document.createTextNode(" · model confidence " + pct(ticket.confidence)));
-  card.append(decision, element("p","Model suggestion: " + label(ticket.prediction) + " · simulated reference: " + label(ticket.label)));
+  card.append(decision, element("p","Model suggestion: " + label(ticket.prediction) +
+    (auto || reviewed ? " · simulated reference: " + label(ticket.label) : " · reference hidden in the workbench until review")));
+  if (reviewed) {
+    card.append(element("p", "Recorded human route → " + label(reviewed.decision) + " at " + reviewed.threshold + "% cutoff" +
+      (reviewed.note ? ". Reason: " + reviewed.note : ""), "reviewed-receipt"));
+  }
   card.append(element("p","Largest active model contributions (log odds):"));
   const factors = element("ul");
   for (const factor of ticket.factors) factors.append(element("li", factor.name + ": " + (factor.effect >= 0 ? "+" : "") + factor.effect.toFixed(2) + (factor.effect >= 0 ? " toward urgent" : " toward standard")));
   card.append(factors);
+  if (!auto && !reviewed) card.append(reviewForm(ticket,threshold));
 }
 function renderTickets(threshold) {
   const rows = report.tickets.filter(row => {
     const auto = row.confidence >= threshold;
-    return ({all:true, review: !auto, auto, error: auto && row.prediction !== row.label})[filter.value];
+    return ({all:true, review: !auto && !reviews.has(row.id), reviewed: reviews.has(row.id), auto, error: auto && row.prediction !== row.label})[filter.value];
   });
   page = Math.min(page, Math.max(0,Math.ceil(rows.length / pageSize)-1));
   const start = page * pageSize, seen = rows.slice(start,start+pageSize);
@@ -90,7 +183,7 @@ function renderTickets(threshold) {
     button.dataset.ticket = row.id;
     button.setAttribute("aria-pressed",row.id === selection);
     button.append(element("strong",row.subject),
-                  element("span",auto ? (mistake ? "Auto error" : "Auto-route") : "Review","pill" + (mistake ? " error-pill" : auto ? "" : " review")),
+                  element("span",reviews.has(row.id) ? "Reviewed" : auto ? (mistake ? "Auto error" : "Auto-route") : "Review","pill" + (mistake && !reviews.has(row.id) ? " error-pill" : auto || reviews.has(row.id) ? "" : " review")),
                   element("span",row.id + " · " + pct(row.confidence) + " confidence","meta"));
     button.addEventListener("click",() => {
       selection = row.id;
@@ -117,16 +210,22 @@ function refresh() {
   refreshCurve(threshold,current);
   renderTickets(threshold);
 }
-fetch("/api/report").then(res => {
-  if (!res.ok) throw Error("No report");
+const request = url => fetch(url).then(res => {
+  if (!res.ok) throw Error("Couldn’t load ReviewGate data");
   return res.json();
-}).then(data => {
+});
+Promise.all([request("/api/report"),request("/api/reviews")]).then(([data, audit]) => {
   report = data;
+  reviews = new Map(audit.reviews.map(row => [row.ticket,row]));
+  renderAudit();
   const recommended = data.recommendation;
   $("validation-preset").disabled = !recommended;
-  const setThreshold = value => {thresholdInput.value = value; page = 0; selection = null; refresh();};
+  const setThreshold = thresholdSetter = value => {thresholdInput.value = value; page = 0; selection = null; refresh();};
   $("validation-preset").addEventListener("click",() => setThreshold(Math.round(recommended.threshold*100)));
   $("baseline-preset").addEventListener("click",() => setThreshold(50));
+  for (const id of ["review-budget","miss-cost","review-cost"]) $(id).addEventListener("input",validationBudget);
+  $("cost-apply").addEventListener("click",() => thresholdSetter(Math.round(costChoice.threshold * 100)));
+  validationBudget();
   thresholdInput.addEventListener("input",() => {page = 0; refresh();});
   filter.addEventListener("change",() => {page = 0; refresh();});
   $("prev").addEventListener("click",() => {page--; refresh();});
