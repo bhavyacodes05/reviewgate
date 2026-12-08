@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0c1120">
+<title>ReviewGate | Support dispatch lab</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+<header class="top"><a class="brand" href="/" aria-label="ReviewGate home"><span class="logo">◈</span> ReviewGate</a><span class="badge"><span class="lamp"></span> LOCAL SIMULATION</span></header>
+<main>
+<section class="intro" aria-labelledby="title">
+<div class="eyebrow"><span class="index">01</span> / SUPPORT DISPATCH LAB</div>
+<h1 id="title">When should the model <em>ask for help?</em></h1>
+<p>Route mock support tickets automatically or send uncertain calls to a person. Move the threshold and watch the trade-off in a held-out queue.</p>
+</section>
+<div id="error" class="error" role="alert" hidden>Couldn’t load dispatch data. Refresh the page after starting the local server.</div>
+<div id="lab" hidden>
+<section class="decision panel" aria-labelledby="control-title">
+<div>
+<p class="eyebrow">YOUR POLICY</p><h2 id="control-title">Confidence threshold</h2>
+<p class="description">Below this cutoff, the classifier queues the ticket for human review.</p>
+<div class="presets"><button id="validation-preset" type="button">Validation policy</button> <button id="baseline-preset" type="button">Auto-route all</button></div>
+</div>
+<div class="slider-block">
+<label class="sr-only" for="threshold">Automation confidence threshold</label>
+<output id="threshold-value" for="threshold">–</output>
+<input id="threshold" type="range" min="50" max="99" value="78">
+<div class="range-labels"><span>50% · less review</span><span>99% · more review</span></div>
+</div>
+</section>
+<section class="stats" aria-label="Held-out test metrics" id="metrics" aria-live="polite">
+<article class="stat"><span class="stat-label"><i class="cyan"></i> AUTOMATED</span><strong id="coverage">–</strong><small id="auto-count">–</small></article>
+<article class="stat"><span class="stat-label"><i class="mint"></i> AUTOMATED ACCURACY</span><strong id="accuracy">–</strong><small id="auto-error">–</small></article>
+<article class="stat"><span class="stat-label"><i class="amber"></i> HUMAN REVIEW</span><strong id="review-count">–</strong><small>Queued, not assumed resolved</small></article>
+<article class="stat"><span class="stat-label"><i class="rose"></i> MISSED URGENT</span><strong id="urgent-misses">–</strong><small>Urgent tickets auto-routed as standard</small></article>
+</section>
+<section class="panel chart-card" aria-labelledby="chart-title">
+<div class="panel-head"><div><p class="eyebrow">HELD-OUT RESULTS</p><h2 id="chart-title">The trade-off</h2></div><div class="legend"><span><i class="cyan"></i> Coverage</span><span><i class="mint"></i> Auto accuracy</span></div></div>
+<svg id="curve" viewBox="0 0 680 235" role="img" aria-label="Line chart of automated coverage and accuracy versus confidence threshold"></svg>
+<p id="policy-note" class="description chart-note"></p>
+</section>
+<section class="panel tickets" aria-labelledby="queue-title">
+<div class="panel-head"><div><p class="eyebrow">DECISION RECEIPTS</p><h2 id="queue-title">Inspect the queue</h2></div>
+<label class="filter">Show <select id="filter"><option value="all">All tickets</option><option value="review">Human review</option><option value="auto">Auto routed</option><option value="error">Auto-routing errors</option></select></label></div>
+<div class="queue-layout"><div>
+<div class="ticket-list" id="ticket-list" aria-label="Select a ticket"></div>
+<div class="page-controls"><button type="button" id="prev" aria-label="Previous tickets">←</button><span id="page-summary"></span><button type="button" id="next" aria-label="Next tickets">→</button></div>
+</div><article id="receipt" class="receipt" aria-live="polite"></article></div>
+</section>
+<details class="panel methodology"><summary>How this demo was evaluated</summary><p id="methods"></p><p>All tickets are generated, and labels come from a noisy mock policy rather than actual support decisions. Confidence is model output, not a promise of correctness. The lab simulates referral; it does not measure reviewer quality, review time, or real-world impact.</p></details>
+</div>
+</main>
+<footer>REVIEWGATE <span>•</span> Local data · No API keys · Synthetic examples</footer>
+</div>
+</body>
+</html>
