@@ -28,3 +28,5 @@ A concise walkthrough is to compare those two presets, set the manual budget to 
 ![ReviewGate policy dashboard and support queue](docs/reviewgate-demo.png)
 
 See [local setup and verification](docs/RUN.md) for operational instructions.
+
+The same workbench can be hosted on Vercel. Without a database it keeps reviews only in the active browser tab; a configured Postgres deployment persists simulated decisions in a separate anonymous browser session. See [deployment details](docs/VERCEL.md).

@@ -13,20 +13,25 @@ from playwright.sync_api import expect, sync_playwright
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--hosted", action="store_true", help="Exercise the Vercel ASGI path without Postgres")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
-        [sys.executable, "reviewgate.py", "--port", "0", "--review-db", str(Path(directory) / "audit.sqlite3")],
-        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
-    ) as server:
+    with tempfile.TemporaryDirectory() as directory:
+        argv = [sys.executable, "reviewgate.py", "--port", "0", "--review-db", str(Path(directory) / "audit.sqlite3")]
+        if args.hosted:
+            argv = [sys.executable, "-m", "uvicorn", "app:app", "--port", "0"]
+        server = subprocess.Popen(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  env={**os.environ, "DATABASE_URL": "", "REVIEWGATE_SESSION_SECRET": ""})
         try:
-            url = re.search(r"http://\S+", server.stdout.readline()).group()
+            url = next(match.group() for line in server.stdout if (match := re.search(r"http://127\.0\.0\.1:\d+", line)))
             with sync_playwright() as pw:
                 executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
                 browser = pw.chromium.launch(executable_path=executable)
                 page = browser.new_page(viewport={"width": 1280, "height": 1000})
                 errors = []
+                writes = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("request", lambda request: writes.append(request.url) if request.method == "POST" else None)
                 page.goto(url)
                 expect(page.locator("#coverage")).to_have_text("66.8%")
                 expect(page.locator("#accuracy")).to_have_text("96.6%")
@@ -70,6 +75,16 @@ def main():
                 expect(page.locator("#threshold-value")).to_have_text("99%")
                 page.set_viewport_size({"width": 390, "height": 844})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if args.hosted:
+                    assert not writes, writes
+                    expect(page.locator("#audit-storage")).to_contain_text("Browser-only mode")
+                    another = browser.new_page()
+                    another.goto(url)
+                    expect(another.locator("#lab")).to_be_visible()
+                    expect(another.locator("#audit-count")).to_have_text("0 recorded")
+                    another.close()
+                else:
+                    assert len(writes) == 2, writes
                 assert not errors, errors
                 browser.close()
                 print("Chromium: chart, queue, review accept/override, reload persistence, budget policy and mobile layout passed.")

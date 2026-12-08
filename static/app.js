@@ -9,6 +9,37 @@ const filter = $("filter");
 const pageSize = 6;
 let report, selection, thresholdSetter, costChoice, reviewPending = false, page = 0;
 let reviews = new Map();
+let auditMode = "local-sqlite";
+let browserPersistence = true;
+const auditKey = "reviewgate:synth-v1:review-audit";
+const auditLabels = {
+  "local-sqlite": "Local SQLite mode: reviews survive a server restart.",
+  "postgres": "Database mode: reviews are kept for this anonymous browser session only. Clearing the session cookie disconnects this browser from its prior reviews.",
+  "browser-session": "Browser-only mode: reviews stay in this tab, survive reload, and are not sent to a server. Closing this tab clears the demo session.",
+  "unavailable": "Review storage is unavailable. The benchmark is still usable, but recording reviews is disabled."
+};
+function restoreBrowserReviews() {
+  try {
+    const restored = JSON.parse(sessionStorage.getItem(auditKey) || "[]");
+    return Array.isArray(restored) ? restored.filter(row => row && typeof row.ticket === "string" &&
+      typeof row.recorded_at === "string" && typeof row.confidence === "number") : [];
+  } catch {
+    browserPersistence = false;
+    return [];
+  }
+}
+function saveBrowserReviews() {
+  try {
+    sessionStorage.setItem(auditKey, JSON.stringify(Array.from(reviews.values())));
+  } catch {
+    browserPersistence = false;
+  }
+}
+function setAuditLabel() {
+  write("audit-storage", auditMode === "browser-session" && !browserPersistence
+    ? "Review records are in memory only because browser storage is unavailable. Reloading clears them."
+    : auditLabels[auditMode]);
+}
 function scores(rows, threshold) {
   const auto = rows.filter(r => r.confidence >= threshold);
   const wrong = auto.filter(r => r.label !== r.prediction);
@@ -96,11 +127,19 @@ async function saveReview(ticket, threshold, decision, note, action) {
   action.disabled = true;
   write("review-status", "Recording review…");
   try {
-    const response = await fetch("/api/reviews", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ticket: ticket.id, threshold: Math.round(threshold * 100), decision, note})});
-    const data = await response.json();
-    if (!response.ok) throw Error(data.error || "Couldn’t record this decision.");
+    let data;
+    if (auditMode === "browser-session") {
+      if (reviews.has(ticket.id)) throw Error("This ticket already has a recorded review.");
+      data = {ticket: ticket.id, prediction: ticket.prediction, confidence: ticket.confidence,
+        threshold: Math.round(threshold * 100), decision, note: note.trim(), recorded_at: new Date().toISOString()};
+    } else {
+      const response = await fetch("/api/reviews", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ticket: ticket.id, threshold: Math.round(threshold * 100), decision, note})});
+      data = await response.json();
+      if (!response.ok) throw Error(data.error || "Couldn’t record this decision.");
+    }
     reviews.set(data.ticket, data);
+    if (auditMode === "browser-session") { saveBrowserReviews(); setAuditLabel(); }
     write("review-status", data.ticket + " recorded as " + label(data.decision) + ".");
     renderAudit();
     renderTickets(Number(thresholdInput.value) / 100);
@@ -165,7 +204,10 @@ function renderReceipt(ticket, threshold) {
   const factors = element("ul");
   for (const factor of ticket.factors) factors.append(element("li", factor.name + ": " + (factor.effect >= 0 ? "+" : "") + factor.effect.toFixed(2) + (factor.effect >= 0 ? " toward urgent" : " toward standard")));
   card.append(factors);
-  if (!auto && !reviewed) card.append(reviewForm(ticket,threshold));
+  if (!auto && !reviewed) {
+    if (auditMode === "unavailable") card.append(element("p", "Review recording is currently unavailable."));
+    else card.append(reviewForm(ticket,threshold));
+  }
 }
 function renderTickets(threshold) {
   const rows = report.tickets.filter(row => {
@@ -214,9 +256,12 @@ const request = url => fetch(url).then(res => {
   if (!res.ok) throw Error("Couldn’t load ReviewGate data");
   return res.json();
 });
-Promise.all([request("/api/report"),request("/api/reviews")]).then(([data, audit]) => {
+Promise.all([request("/api/report"),request("/api/reviews").catch(() => ({mode:"unavailable",reviews:[]}))]).then(([data, audit]) => {
   report = data;
-  reviews = new Map(audit.reviews.map(row => [row.ticket,row]));
+  auditMode = Object.hasOwn(auditLabels, audit.mode) ? audit.mode : "unavailable";
+  const prior = auditMode === "browser-session" ? restoreBrowserReviews() : audit.reviews;
+  reviews = new Map(prior.map(row => [row.ticket,row]));
+  setAuditLabel();
   renderAudit();
   const recommended = data.recommendation;
   $("validation-preset").disabled = !recommended;

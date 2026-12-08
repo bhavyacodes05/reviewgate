@@ -165,6 +165,27 @@ class ReviewError(Exception):
         self.status = status
 
 
+def review_values(item, tickets):
+    if not isinstance(item, dict):
+        raise ReviewError(400, "Expected a review object.")
+    ticket_id, decision, threshold = (item.get(k) for k in ("ticket", "decision", "threshold"))
+    note = item.get("note", "")
+    if (not isinstance(ticket_id, str) or type(decision) is not int or decision not in (0, 1)
+            or type(threshold) is not int or not 50 <= threshold <= 99
+            or not isinstance(note, str) or len(note) > 160):
+        raise ReviewError(400, "Choose a valid route, threshold and short note.")
+    ticket = tickets.get(ticket_id)
+    if ticket is None:
+        raise ReviewError(404, "Ticket not found in the synthetic queue.")
+    if ticket["confidence"] >= threshold / 100:
+        raise ReviewError(409, "This ticket isn’t in the manual queue at that threshold.")
+    if decision != ticket["prediction"] and not note.strip():
+        raise ReviewError(400, "Add a short reason when overriding the model.")
+    return dict(ticket=ticket_id, prediction=ticket["prediction"], decision=decision,
+                  threshold=threshold, confidence=ticket["confidence"], note=note.strip(),
+                  recorded_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+
+
 class ReviewAudit:
     """Append-only review history for the local, single-operator demo."""
     def __init__(self, path, tickets):
@@ -186,24 +207,7 @@ class ReviewAudit:
                 "SELECT * FROM decisions ORDER BY recorded_at DESC, ticket DESC")]
 
     def record(self, item):
-        if not isinstance(item, dict):
-            raise ReviewError(400, "Expected a review object.")
-        ticket_id, decision, threshold = (item.get(k) for k in ("ticket", "decision", "threshold"))
-        note = item.get("note", "")
-        if (not isinstance(ticket_id, str) or type(decision) is not int or decision not in (0, 1)
-                or type(threshold) is not int or not 50 <= threshold <= 99
-                or not isinstance(note, str) or len(note) > 160):
-            raise ReviewError(400, "Choose a valid route, threshold and short note.")
-        ticket = self.tickets.get(ticket_id)
-        if ticket is None:
-            raise ReviewError(404, "Ticket not found in the synthetic queue.")
-        if ticket["confidence"] >= threshold / 100:
-            raise ReviewError(409, "This ticket isn’t in the manual queue at that threshold.")
-        if decision != ticket["prediction"] and not note.strip():
-            raise ReviewError(400, "Add a short reason when overriding the model.")
-        values = dict(ticket=ticket_id, prediction=ticket["prediction"], decision=decision,
-                      threshold=threshold, confidence=ticket["confidence"], note=note.strip(),
-                      recorded_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        values = review_values(item, self.tickets)
         with closing(sqlite3.connect(self.path)) as db:
             try:
                 with db:
@@ -222,7 +226,7 @@ def handler(payload, audit):
                 self.respond(payload, "application/json; charset=utf-8")
                 return
             if path == "/api/reviews":
-                self.respond_json({"reviews": audit.list()})
+                self.respond_json({"mode": "local-sqlite", "reviews": audit.list()})
                 return
             filename = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css"}.get(path)
             if filename is None:
@@ -244,7 +248,7 @@ def handler(payload, audit):
                 if not 0 < count <= 2048:
                     raise ValueError()
                 item = json.loads(self.rfile.read(count))
-            except (ValueError, UnicodeDecodeError):
+            except ValueError:
                 self.respond_json({"error": "Invalid or oversized review request."}, 400)
                 return
             try:
